@@ -1,4 +1,5 @@
 """End-to-end CLI checks using disposable image fixtures. No external services."""
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -84,6 +85,95 @@ class PhotoQueueTest(unittest.TestCase):
         self.flush()
         self.cli("next", fail=True)
         self.assertFalse((self.root / "photo-progress.json").exists())
+
+    def test_product_link_ignores_tracking_and_loads_existing_job(self):
+        url = "https://www.gigab2b.com/index.php?route=product/product&product_id=123&campaign=demo"
+        self.assertEqual("ready", self.cli("status", key=url)["action"])
+        self.assertEqual("ready", self.cli("status", key=url.replace("&", "&amp;"))["action"])
+        started = self.cli("start", key=url)
+        self.assertEqual("generate", started["action"])
+        self.assertEqual("check_interruption", self.cli("start", key=url)["action"])
+        native, _ = self.stage(started)
+        self.assertEqual("review", self.cli("receive", key=url)["action"])
+        self.assertEqual(sha(native), sha(self.root / started["target"]))
+        self.assertEqual(2, self.cli("pass", 1, started["target"], "photo checked", key=url)["shot"])
+        self.assertNotIn("campaign", (self.root / "photo-progress.json").read_text(encoding="utf-8"))
+
+    def test_new_link_runs_preparation_without_cross_product_reuse(self):
+        self.manifest["sku"] = self.plan["sku"] = "567"
+        self.flush()
+        link = "https://gigab2b.com/index.php?product_id=567"
+        self.assertEqual({"action": "collect_references", "id": "567"}, self.cli("start", key=link))
+        self.cli("status", key=link + "&product_id=123", fail=True)
+        self.cli("status", key=link.replace("gigab2b.com", "gigab2b.com.invalid"), fail=True)
+        self.assertFalse((self.root / "photo-progress.json").exists())
+
+    def stage(self, info, shade=73):
+        native = self.cwd / "sample.png"
+        fixture(native, shade)
+        body = b"data:image/png;base64," + base64.b64encode(native.read_bytes())
+        receipt = self.root / info["transfer"]
+        receipt.write_bytes(body + b"\n")
+        return native, receipt
+
+    def test_receive_before_review_is_idempotent(self):
+        info = self.cli("start")
+        native, pending = self.stage(info)
+        self.assertEqual("receive", self.cli("status")["action"])
+        self.assertFalse((self.root / info["target"]).exists())
+        self.assertTrue(pending.exists())
+        self.cli("no-output", 1, "no output", fail=True)
+        for _ in range(2):
+            state = self.cli("receive")
+            self.assertEqual(("review", 0), (state["action"], state["passed"]))
+        self.assertFalse(pending.exists())
+        self.assertEqual(sha(native), sha(self.root / state["file"]))
+        self.assertEqual(2, self.cli("pass", 1, state["file"], "verified")["shot"])
+
+    def test_start_recovers_interrupted_receipt(self):
+        info = self.cli("start")
+        native, _ = self.stage(info)
+        self.assertEqual("review", self.cli("start")["action"])
+        self.assertEqual(sha(native), sha(self.root / info["target"]))
+
+    def test_retake_of_unavailable_result_does_not_discard_files(self):
+        old = self.cli("start")
+        self.cli("reopen", 2, "other shot", fail=True)
+        self.assertEqual("check_interruption", self.cli("start")["action"])
+        self.cli("reopen", 1, "requested replacement of lost output")
+        new = self.cli("start")
+        self.assertNotEqual(old["target"], new["target"])
+        self.stage(new)
+        self.cli("reopen", 1, "already saved", fail=True)
+        self.cli("receive")
+        self.cli("reopen", 1, "needs review", fail=True)
+        self.assertEqual("review", self.cli("status")["action"])
+
+    def test_incomplete_and_conflicting_handoffs_stay_recoverable(self):
+        info = self.cli("start")
+        target = self.root / info["target"]
+        pending = self.root / info["transfer"]
+        for data in (b"data:image/png;base64,bad!", b"data:image/png;base64,YWJj",
+                     b"https://invalid.example/binary"):
+            pending.write_bytes(data)
+            self.cli("receive", fail=True)
+            self.assertFalse(target.exists())
+            self.assertTrue(pending.exists())
+            self.cli("no-output", 1, "wrong", fail=True)
+        self.stage(info, 80)
+        fixture(target, 90)
+        previous = sha(target)
+        self.cli("receive", fail=True)
+        self.assertEqual(sha(target), previous)
+        self.assertTrue(pending.exists())
+
+    def test_receipt_cannot_follow_a_changed_prompt(self):
+        info = self.cli("start")
+        _, pending = self.stage(info)
+        (self.root / "prompts/shot-01.txt").write_text("other scene", encoding="utf-8")
+        self.cli("receive", fail=True)
+        self.assertTrue(pending.exists())
+        self.assertFalse((self.root / info["target"]).exists())
 
     def test_interrupted_and_recovered_without_regeneration(self):
         a = self.cli("start")

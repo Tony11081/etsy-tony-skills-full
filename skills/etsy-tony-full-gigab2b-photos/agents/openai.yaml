@@ -1,4 +1,4 @@
 interface:
   display_name: "Etsy-Tony · GigaB2B 图片生产"
-  short_description: "按商品编号制作整套 Etsy 商品图，逐张验收，断线后从未完成的图片继续"
-  default_prompt: "使用 $etsy-tony-full-gigab2b-photos 根据我提供的 GigaB2B 商品制作图片，先查已有进度，逐张验收并补齐缺图。"
+  short_description: "粘贴一个 GigaB2B 商品链接，自动制作整套 Etsy 图片，逐张保存并续做"
+  default_prompt: "使用 $etsy-tony-full-gigab2b-photos 自动处理我粘贴的商品链接，查已有进度、提取素材并逐张生成验收，默认完成 15 张。"

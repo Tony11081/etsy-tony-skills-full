@@ -1,5 +1,6 @@
 """Small, local shot queue. No network, no image generation, no automatic visual verdicts."""
 import argparse
+import base64
 from contextlib import contextmanager
 from hashlib import sha256
 import json
@@ -9,6 +10,7 @@ import re
 import secrets
 import sys
 import tempfile
+from urllib.parse import parse_qs, urlsplit
 
 
 def require(condition, message):
@@ -84,9 +86,25 @@ def ref_path(value):
     return Path("reference-images") / parts[-1]
 
 
-def locate(value):
+def link_id(value):
+    """Use just the product ID. Do not request the URL or keep tracking parameters."""
+    if "://" not in value:
+        return None
+    source = value.strip().replace("&amp;", "&").replace("\\&", "&")
+    parts = urlsplit(source)
+    require(parts.scheme in ("http", "https") and
+            parts.hostname in ("www.gigab2b.com", "gigab2b.com") and
+            parts.username is None and parts.password is None,
+            "Use the direct GigaB2B product link")
+    ids = parse_qs(parts.query, keep_blank_values=True).get("product_id", [])
+    require(len(ids) == 1 and re.fullmatch("[0-9]+", ids[0]),
+            "Expected exactly one numeric product_id")
+    return ids[0]
+
+
+def locate(value, *, by_product=False):
     path = Path(value)
-    if (path / "manifest.json").is_file():
+    if not by_product and (path / "manifest.json").is_file():
         return path.resolve()
     require(re.fullmatch(r"[\w.-]+", value), "Specify a job folder containing manifest.json")
     root = Path("etsy-output")
@@ -97,8 +115,10 @@ def locate(value):
                 ids = identity(load(manifest))
             except (OSError, ValueError):
                 continue
-            if value.casefold() in ids:
+            if (value == ids[0] if by_product else value.casefold() in ids):
                 matches.append(manifest.parent.resolve())
+    if not matches and by_product:
+        return None
     require(matches, "No saved run for this ID/SKU. Check the output path before downloading.")
     require(len(matches) == 1, "Multiple runs. Select an exact directory: " +
             ", ".join(p.name for p in matches[:4]))
@@ -272,6 +292,66 @@ class Job:
                     return self.rel(p)
         return None
 
+    def transfer(self):
+        """A single handoff file belongs to a single, already claimed render."""
+        active = self.state["active"]
+        require(active, "No active shot. Check status before importing any file.")
+        name = active["target"]
+        require(re.fullmatch(rf"work/shot-{active['shot']:02d}-[a-f0-9]{{10}}\.png", name),
+                "Unexpected render target")
+        dest = self.path(name)
+        side = self.path(name + ".b64")
+        require(self.rel(dest) == name and self.rel(side) == name + ".b64",
+                "Do not redirect the active target")
+        return dest, side
+
+    def receive(self):
+        """Validate a returned image without ever printing it or marking it approved."""
+        dest, side = self.transfer()
+        active = self.state["active"]
+        require(self.inputs.get(active["shot"], {}).get("input") == active["input"],
+                "The shot changed. Preserve the transfer and check the original plan.")
+        if not side.exists():
+            require(dest.is_file(), "No local image or transfer. Keep this shot active.")
+            image_ok(dest)
+            return
+        require(side.is_file() and 0 < side.stat().st_size <= 96 * 1024**2,
+                "Empty or oversize image transfer. Keep the original and inspect the file.")
+        encoded = side.read_bytes().strip()
+        prefix, sep, payload = encoded.partition(b",")
+        generic = prefix.lower() == b"data:application/octet-stream;base64"
+        require(sep and (generic or prefix.lower() in (b"data:image/png;base64",
+                b"data:image/jpeg;base64", b"data:image/webp;base64")), "Unexpected transfer type")
+        try:
+            data = base64.b64decode(payload, validate=True)
+        except ValueError as exc:
+            raise ValueError("Incomplete image transfer. Recover the existing result.") from exc
+        sha = sha256(data).hexdigest()
+        # Retain originals byte-for-byte. Only publish a fully decoded, loadable file.
+        with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".part", delete=False) as out:
+            temp = Path(out.name)
+            try:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+            except BaseException:
+                out.close()
+                temp.unlink(missing_ok=True)
+                raise
+        try:
+            fmt, _ = image_ok(temp)
+            require(generic or prefix.lower() == f"data:image/{fmt.lower()};base64".encode(),
+                    "Image type mismatch. Check the original result.")
+            if not dest.exists():
+                if os.name == "nt":
+                    os.rename(temp, dest)  # Windows never overwrites an existing path here.
+                else:
+                    os.link(temp, dest)
+            require(digest(dest) == sha, "A different image already exists. Both versions retained.")
+            side.unlink()
+        finally:
+            temp.unlink(missing_ok=True)
+
     def summary(self, packet=False):
         info = {"run": self.root.name, "id": self.ids[0], "sku": self.manifest.get("sku") or self.ids[1],
                 "passed": len(self.valid), "total": self.total, "refs": len(self.refs)}
@@ -293,6 +373,8 @@ class Job:
         active = self.state["active"]
         n = active["shot"] if active else self.pending[0]
         info.update(shot=n)
+        if active and self.transfer()[1].is_file():
+            return dict(info, action="receive", target=active["target"])
         if n in self.problems:
             return dict(info, action="repair", reason=self.problems[n])
         item = self.inputs[n]
@@ -323,18 +405,23 @@ class Job:
 
     def start(self):
         info = self.summary(packet=True)
+        if info["action"] == "receive":
+            self.receive()
+            return self.summary(packet=True)
         if info["action"] == "ready":
             n = info["shot"]
             target = f"work/shot-{n:02d}-{secrets.token_hex(5)}.png"
             self.path("work").mkdir(exist_ok=True)
             self.state["active"] = {"shot": n, "input": self.inputs[n]["input"], "target": target}
             self.save()
-            info.update(action="generate", target=target)
+            info.update(action="generate", target=target, transfer=target + ".b64",
+                        capture="references/capture.md")
         return info
 
     def retry(self, n, note):
         active = self.state["active"]
         require(active and n == active["shot"], "No matching interrupted shot")
+        require(not self.transfer()[1].exists(), "Recover the transfer before retrying")
         require(not self.candidate(n), "Review the existing image before retrying")
         self.state["history"].append({**active, "verdict": "no_output", "note": note})
         self.state["active"] = None
@@ -342,7 +429,15 @@ class Job:
         self.save()
 
     def reopen(self, n, note):
-        require(not self.state["active"], "Resolve the active shot first")
+        active = self.state["active"]
+        if active:
+            require(active["shot"] == n and not self.transfer()[1].exists()
+                    and not self.candidate(n), "Recover the active result before reopening a shot")
+            self.state["history"].append({**active, "verdict": "unavailable_retake", "note": note})
+            self.state["active"] = None
+            self.state["retries"].pop(str(n), None)
+            self.save()
+            return
         if self.state["retries"].get(str(n), 0) >= 2:
             self.state["retries"].pop(str(n))
             self.state["history"].append({"shot": n, "verdict": "unblocked", "note": note})
@@ -427,9 +522,9 @@ class Job:
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run", help="Explicit job directory or an unambiguous ID/SKU under etsy-output")
+    parser.add_argument("run", help="GigaB2B product URL, job folder or unique ID/SKU under etsy-output")
     cmds = parser.add_subparsers(dest="cmd")
-    for cmd in ("status", "next", "start", "finish"):
+    for cmd in ("status", "next", "start", "receive", "finish"):
         cmds.add_parser(cmd)
     for cmd in ("ref", "pass", "reject", "no-output", "reopen"):
         sub = cmds.add_parser(cmd)
@@ -445,14 +540,20 @@ def parse_args():
 
 def run():
     args = parse_args()
-    root = locate(args.run)
+    product = link_id(args.run)
+    root = locate(product or args.run, by_product=product is not None)
+    if root is None:
+        require(args.cmd in (None, "status", "next", "start"), "No local job for that product")
+        return {"action": "collect_references", "id": product}
     if args.cmd in (None, "status", "next"):
         return Job(root).summary(packet=args.cmd == "next")
     with writer(root / ".photo-queue.lock"):
         job = Job(root)
         if args.cmd == "start":
             return job.start()
-        if args.cmd == "finish":
+        if args.cmd == "receive":
+            job.receive()
+        elif args.cmd == "finish":
             job.finish()
         else:
             note = args.note.strip()
