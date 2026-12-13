@@ -48,6 +48,10 @@ $etsy-tony-full-title 根据这些已确认事实，写一个自然的英文 Ets
 
 $etsy-tony-full-photo-15 根据我的真实产品图，制作 15 张独立场景图，保持产品和刻字不变。
 
+$etsy-tony-full-gigab2b-photos 为这个 GigaB2B 商品制作 15 张图，已有进度就接着做。
+
+$etsy-tony-full-gigab2b-photos 继续商品 <商品编号或 SKU>，先核对上次生成结果，只补未完成的图。
+
 $etsy-tony-full-original-product 参考这些公开竞品的买家需求，给我 3 个原创产品方向，先让我选款。
 
 $etsy-tony-full-design-skus 先做 6 张独立概念图供我选择，再开发我选中的款式。
@@ -60,6 +64,12 @@ $etsy-tony-full-from-reference 按参考图改款，保留我自己的产品结�
 
 $etsy-tony-full-gigab2b-draft 为这个 GigaB2B 商品准备完整 Etsy 草稿。先交付本地资料，我指定店铺并授权后再保存后台。
 ```
+
+## GigaB2B 图片中断后怎么继续
+
+从 1.8.0 起，图片任务可以按商品编号、SKU 或任务目录查进度。新开聊天后，在原项目里用上面的“继续商品”指令即可，不需要再粘贴旧对话或整份计划。图片已生成但还没通过验收时，先检查现有文件。同款有多个任务时请指明目录。
+
+默认仍做 15 张独立图片。每次只给出当前镜头的提示词和选中的原图路径，完整资料留在本地。跨电脑续做请复制完整任务目录。详见[逐张保存和恢复](docs/setup.md#逐张保存和恢复)。
 
 ## 完整能力
 

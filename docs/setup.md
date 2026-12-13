@@ -33,6 +33,21 @@ python scripts/run_erank.py -- --json live sources
 
 该脚本保留 SKU 下载、收藏读取、商品详情、价格、库存、图片/附件与恢复交接；下载完成后仍需实际看图核验。账号未配置时不能把素材提取报为成功。
 
+## 逐张保存和恢复
+
+GigaB2B 图片生产使用 Python 3.10 或更高版本。检查图片文件还需要 Pillow，如未安装可在当前 Python 环境执行 `python -m pip install Pillow`。进度脚本本身不会联网、调用出图接口或上传资料。
+
+在原项目里告诉助手「继续商品 <商品编号或 SKU>」即可。只想查进度可说「只看进度，先别生成」。如果使用自定义输出目录、跨设备继续或同款有多次记录，请提供准确的任务目录。保留原图、`manifest.json`、`plan.codex-direct.json`、提示词、工作文件、成品和 `photo-progress.json`。只有文件且缺少可信验收记录时会先复核。
+
+也可以从工作目录手动检查。将以下两个路径替换为实际路径，两个命令都只读。
+
+```text
+python "<技能目录>/scripts/photo_queue.py" "<任务目录>" status
+python "<技能目录>/scripts/photo_queue.py" "<任务目录>" next
+```
+
+`status` 给出数量和下一步，`next` 只预览当前镜头。发生中断时先核对上次的文件和生成记录，避免重复扣费。请勿把原图、订单、私有提示词、工作目录或账号配置提交给公开项目。详见[断线恢复和验收](../skills/etsy-tony-full-gigab2b-photos/references/resume.md)。
+
 ## 可选的 OpenRouter 出图通道
 
 商品图默认用宿主内置的图片工具，不需要任何密钥。想改用 OpenAI 的 GPT 图片模型时，`etsy-tony-full-photo-engine` 和 `etsy-tony-full-photo-15` 可以走 OpenRouter：在任务里说明「用 OpenRouter 出图」即可。
